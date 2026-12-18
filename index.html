@@ -834,17 +834,47 @@
 
     hands.onResults(onResults);
 
-    // Initialize Webcam with automatic constraint fallbacks and clear error diagnostics
+    // Initialize Webcam with automatic constraint fallbacks, background worker loop, and clear diagnostics
     let activeStream = null;
+    let imageCapture = null;
     let frameLoopId = null;
+    let bgWorker = null;
     let lastVideoTime = -1;
     let processingFrame = false;
+
+    function createBackgroundWorker() {
+      const workerCode = `
+        let timer = null;
+        self.onmessage = function(e) {
+          if (e.data === 'start') {
+            if (!timer) timer = setInterval(() => self.postMessage('tick'), 40);
+          } else if (e.data === 'stop') {
+            if (timer) {
+              clearInterval(timer);
+              timer = null;
+            }
+          }
+        };
+      `;
+      const blob = new Blob([workerCode], { type: 'application/javascript' });
+      const worker = new Worker(URL.createObjectURL(blob));
+      worker.onmessage = () => {
+        if (document.hidden && activeStream) {
+          processSingleFrame();
+        }
+      };
+      return worker;
+    }
 
     function stopCamera() {
       if (frameLoopId !== null) {
         cancelAnimationFrame(frameLoopId);
         frameLoopId = null;
       }
+      if (bgWorker) {
+        bgWorker.postMessage('stop');
+      }
+      imageCapture = null;
       if (activeStream) {
         activeStream.getTracks().forEach((track) => track.stop());
         activeStream = null;
@@ -872,21 +902,59 @@
       throw lastError;
     }
 
-    async function processFrameLoop() {
-      if (!activeStream) return;
-      if (!processingFrame && videoElement.readyState >= 2 && !videoElement.paused && videoElement.currentTime !== lastVideoTime) {
-        lastVideoTime = videoElement.currentTime;
-        processingFrame = true;
-        try {
+    async function processSingleFrame() {
+      if (!activeStream || processingFrame) return;
+      processingFrame = true;
+      let capturedBitmap = null;
+      try {
+        if (document.hidden && imageCapture) {
+          // Grab frame directly from the camera track so background/minimized tabs keep tracking
+          capturedBitmap = await imageCapture.grabFrame();
+          await hands.send({ image: capturedBitmap });
+        } else if (videoElement.readyState >= 2 && !videoElement.paused && (document.hidden || videoElement.currentTime !== lastVideoTime)) {
+          lastVideoTime = videoElement.currentTime;
           await hands.send({ image: videoElement });
-        } catch (err) {
+        }
+      } catch (err) {
+        if (err && err.name !== "InvalidStateError") {
           console.warn("Hands send error:", err);
-        } finally {
-          processingFrame = false;
+        }
+      } finally {
+        if (capturedBitmap && typeof capturedBitmap.close === "function") {
+          capturedBitmap.close();
+        }
+        processingFrame = false;
+      }
+    }
+
+    function foregroundLoop() {
+      if (!activeStream) return;
+      if (!document.hidden) {
+        processSingleFrame();
+        frameLoopId = requestAnimationFrame(foregroundLoop);
+      } else {
+        frameLoopId = null;
+      }
+    }
+
+    function syncTrackingLoop() {
+      if (!activeStream) return;
+      if (document.hidden) {
+        if (frameLoopId !== null) {
+          cancelAnimationFrame(frameLoopId);
+          frameLoopId = null;
+        }
+        if (!bgWorker) bgWorker = createBackgroundWorker();
+        bgWorker.postMessage('start');
+      } else {
+        if (bgWorker) bgWorker.postMessage('stop');
+        if (frameLoopId === null) {
+          frameLoopId = requestAnimationFrame(foregroundLoop);
         }
       }
-      frameLoopId = requestAnimationFrame(processFrameLoop);
     }
+
+    document.addEventListener('visibilitychange', syncTrackingLoop);
 
     async function startCamera() {
       stopCamera();
@@ -904,10 +972,14 @@
       actionMessage.textContent = "Requesting camera access...";
       try {
         activeStream = await requestWebcamStream();
+        const videoTrack = activeStream.getVideoTracks()[0];
+        if (videoTrack && typeof ImageCapture === "function") {
+          imageCapture = new ImageCapture(videoTrack);
+        }
         videoElement.srcObject = activeStream;
         await videoElement.play();
         actionMessage.textContent = "Hold hand in camera view";
-        frameLoopId = requestAnimationFrame(processFrameLoop);
+        syncTrackingLoop();
       } catch (err) {
         console.error("Camera access error:", err.name, err.message);
         if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
