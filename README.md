@@ -45,7 +45,7 @@ A real-time, AI-powered Windows application that lets users control system volum
 
 ## Installation
 
-**Requirements:** Windows 10/11, Python 3.11, a webcam, and an audio output device.
+**Requirements:** Windows 10/11, Python 3.11+ (or 3.10+), a webcam, and an audio output device.
 
 Clone the repository:
 
@@ -57,28 +57,45 @@ cd Volume-Controller
 Create and activate a virtual environment:
 
 ```powershell
-py -3.11 -m venv venv
+python -m venv venv
 .\venv\Scripts\Activate.ps1
 ```
 
-Install dependencies:
+### Option 1: Web UI + Windows Master Audio (`bridge.py`)
+
+Runs the browser interface (`http://127.0.0.1:5005/index.html`) linked directly to Windows system audio:
+
+```powershell
+python -m pip install pycaw comtypes
+python bridge.py
+```
+
+### Option 2: Native Desktop App (`main.py`)
+
+Install full desktop dependencies:
 
 ```powershell
 python -m pip install -r requirements.txt
 ```
 
-Download the MediaPipe Hand Landmarker model:
+Verify the MediaPipe Hand Landmarker model exists at `models\hand_landmarker.task` (included in this repository; or download if missing):
 
 ```powershell
 New-Item -ItemType Directory -Force models
 Invoke-WebRequest -Uri "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" -OutFile "models\hand_landmarker.task"
 ```
 
-Run the application:
+Run the desktop application:
 
 ```powershell
 python main.py
 ```
+
+> **Note (Windows 11):** If Smart App Control blocks MediaPipe (`WinError 4551`), open **Windows Security → App & browser control → Smart App Control settings** and turn it **Off**, or use Option 1 (`bridge.py`).
+
+### Option 3: Browser Demo Only
+
+Open [https://paradoxai77.github.io/Volume-Controller/](https://paradoxai77.github.io/Volume-Controller/) directly in a browser (controls the optional in-browser test tone without modifying OS master volume).
 
 ## Windows Executable
 
@@ -87,7 +104,9 @@ The application can also be packaged with PyInstaller. If a Windows release is a
 ## Project Structure
 
 ```text
-AI-Hand-Gesture-Volume-Controller/
+Volume-Controller/
+├── bridge.py
+├── index.html
 ├── main.py
 ├── models/
 │   └── hand_landmarker.task

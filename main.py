@@ -523,308 +523,312 @@ def main():
             options
         ) as landmarker:
 
-            while True:
+            try:
+                while True:
 
-                ok, frame = cap.read()
+                    ok, frame = cap.read()
 
-                if not ok:
-                    print("Camera frame error")
-                    break
+                    if not ok:
+                        print("Camera frame error")
+                        break
 
-                frame = cv2.flip(frame, 1)
+                    frame = cv2.flip(frame, 1)
 
-                h, w = frame.shape[:2]
+                    h, w = frame.shape[:2]
 
-                now = time.perf_counter()
+                    now = time.perf_counter()
 
-                # Smaller image for AI processing
-                processing_width = 640
+                    # Smaller image for AI processing
+                    processing_width = 640
 
-                processing_height = int(
-                    h * processing_width / w
-                )
+                    processing_height = int(
+                        h * processing_width / w
+                    )
 
-                small_frame = cv2.resize(
-                    frame,
-                    (processing_width, processing_height)
-                )
-
-                rgb = cv2.cvtColor(
-                    small_frame,
-                    cv2.COLOR_BGR2RGB
-                )
-
-                mp_image = mp.Image(
-                    image_format=mp.ImageFormat.SRGB,
-                    data=rgb
-                )
-
-                timestamp_ms = int(
-                    (now - start_time) * 1000
-                )
-
-                timestamp_ms = max(
-                    timestamp_ms,
-                    last_timestamp_ms + 1
-                )
-
-                last_timestamp_ms = timestamp_ms
-
-                result = landmarker.detect_for_video(
-                    mp_image,
-                    timestamp_ms
-                )
-
-                gesture = "NONE"
-                progress = 0.0
-
-                if result.hand_landmarks:
-
-                    landmarks = result.hand_landmarks[0]
-
-                    points = draw_hand(
+                    small_frame = cv2.resize(
                         frame,
-                        landmarks
+                        (processing_width, processing_height)
                     )
 
-                    gesture = recognize_gesture(points)
-
-                    thumb = points[4]
-                    index = points[8]
-
-                    # Connect thumb and index
-                    cv2.line(
-                        frame,
-                        thumb, index,
-                        PINK, 3
+                    rgb = cv2.cvtColor(
+                        small_frame,
+                        cv2.COLOR_BGR2RGB
                     )
 
-                    # Finger distance
-                    distance = math.hypot(
-                        thumb[0] - index[0],
-                        thumb[1] - index[1]
+                    mp_image = mp.Image(
+                        image_format=mp.ImageFormat.SRGB,
+                        data=rgb
                     )
 
-                    normalized_distance = (
-                        distance * 640.0 / w
+                    timestamp_ms = int(
+                        (now - start_time) * 1000
                     )
 
-                    text(
-                        frame,
-                        f"Finger gap: {int(normalized_distance)}",
-                        25, 145,
-                        0.65, WHITE
+                    timestamp_ms = max(
+                        timestamp_ms,
+                        last_timestamp_ms + 1
                     )
 
-                    # ---------------- VOLUME ----------------
+                    last_timestamp_ms = timestamp_ms
 
-                    if (
-                        control_enabled
-                        and gesture == "VOLUME"
-                    ):
+                    result = landmarker.detect_for_video(
+                        mp_image,
+                        timestamp_ms
+                    )
 
-                        target_volume = float(
-                            np.interp(
-                                normalized_distance,
-                                [MIN_DISTANCE, MAX_DISTANCE],
-                                [0, 100]
-                            )
+                    gesture = "NONE"
+                    progress = 0.0
+
+                    if result.hand_landmarks:
+
+                        landmarks = result.hand_landmarks[0]
+
+                        points = draw_hand(
+                            frame,
+                            landmarks
                         )
 
-                        if not was_volume_gesture:
+                        gesture = recognize_gesture(points)
+
+                        thumb = points[4]
+                        index = points[8]
+
+                        # Connect thumb and index
+                        cv2.line(
+                            frame,
+                            thumb, index,
+                            PINK, 3
+                        )
+
+                        # Finger distance
+                        distance = math.hypot(
+                            thumb[0] - index[0],
+                            thumb[1] - index[1]
+                        )
+
+                        normalized_distance = (
+                            distance * 640.0 / w
+                        )
+
+                        text(
+                            frame,
+                            f"Finger gap: {int(normalized_distance)}",
+                            25, 145,
+                            0.65, WHITE
+                        )
+
+                        # ---------------- VOLUME ----------------
+
+                        if (
+                            control_enabled
+                            and gesture == "VOLUME"
+                        ):
+
+                            target_volume = float(
+                                np.interp(
+                                    normalized_distance,
+                                    [MIN_DISTANCE, MAX_DISTANCE],
+                                    [0, 100]
+                                )
+                            )
+
+                            if not was_volume_gesture:
+
+                                smooth_volume = (
+                                    audio.GetMasterVolumeLevelScalar()
+                                    * 100
+                                )
 
                             smooth_volume = (
+                                SMOOTHING_ALPHA * smooth_volume
+                                + (1 - SMOOTHING_ALPHA) * target_volume
+                            )
+
+                            actual_volume = (
                                 audio.GetMasterVolumeLevelScalar()
                                 * 100
                             )
 
-                        smooth_volume = (
-                            SMOOTHING_ALPHA * smooth_volume
-                            + (1 - SMOOTHING_ALPHA) * target_volume
+                            difference = abs(
+                                smooth_volume - actual_volume
+                            )
+
+                            if (
+                                difference >= VOLUME_DEADBAND
+                                and now - last_volume_update
+                                >= VOLUME_INTERVAL
+                            ):
+
+                                audio.SetMasterVolumeLevelScalar(
+                                    float(
+                                        np.clip(
+                                            smooth_volume / 100,
+                                            0, 1
+                                        )
+                                    ),
+                                    None
+                                )
+
+                                last_volume_update = now
+
+                            message = "Adjusting volume"
+
+                        was_volume_gesture = (
+                            control_enabled
+                            and gesture == "VOLUME"
                         )
 
-                        actual_volume = (
-                            audio.GetMasterVolumeLevelScalar()
-                            * 100
-                        )
+                    else:
+                        was_volume_gesture = False
 
-                        difference = abs(
-                            smooth_volume - actual_volume
+                    # ---------------- DISCRETE GESTURES ----------------
+
+                    discrete = (
+                        gesture
+                        if control_enabled and gesture in (
+                            "MUTE", "PLAY_PAUSE"
                         )
+                        else "NONE"
+                    )
+
+                    if discrete == "NONE":
+
+                        candidate = "NONE"
+
+                        if neutral_since is None:
+                            neutral_since = now
 
                         if (
-                            difference >= VOLUME_DEADBAND
-                            and now - last_volume_update
-                            >= VOLUME_INTERVAL
+                            now - neutral_since
+                            >= NEUTRAL_REARM_TIME
+                        ):
+                            gesture_armed = True
+
+                    else:
+
+                        neutral_since = None
+
+                        if discrete != candidate:
+
+                            candidate = discrete
+                            candidate_since = now
+
+                        held = now - candidate_since
+
+                        if gesture_armed:
+                            progress = min(
+                                held / GESTURE_HOLD_TIME,
+                                1.0
+                            )
+
+                        if (
+                            gesture_armed
+                            and held >= GESTURE_HOLD_TIME
+                            and now - last_action_time
+                            >= GESTURE_COOLDOWN
                         ):
 
-                            audio.SetMasterVolumeLevelScalar(
-                                float(
-                                    np.clip(
-                                        smooth_volume / 100,
-                                        0, 1
-                                    )
-                                ),
-                                None
-                            )
+                            if discrete == "MUTE":
 
-                            last_volume_update = now
+                                current_mute = audio.GetMute()
 
-                        message = "Adjusting volume"
+                                audio.SetMute(
+                                    0 if current_mute else 1,
+                                    None
+                                )
 
-                    was_volume_gesture = (
-                        control_enabled
-                        and gesture == "VOLUME"
+                                message = (
+                                    "Unmuted"
+                                    if current_mute
+                                    else "Muted"
+                                )
+
+                            elif discrete == "PLAY_PAUSE":
+
+                                toggle_media_play_pause()
+
+                                message = (
+                                    "Play/Pause command sent"
+                                )
+
+                            last_action_time = now
+                            gesture_armed = False
+                            progress = 1.0
+
+                    # ---------------- STATUS ----------------
+
+                    actual_volume = (
+                        audio.GetMasterVolumeLevelScalar()
+                        * 100
                     )
 
-                else:
-                    was_volume_gesture = False
+                    muted = bool(audio.GetMute())
 
-                # ---------------- DISCRETE GESTURES ----------------
-
-                discrete = (
-                    gesture
-                    if control_enabled and gesture in (
-                        "MUTE", "PLAY_PAUSE"
+                    elapsed = (
+                        time.perf_counter() - previous_time
                     )
-                    else "NONE"
-                )
 
-                if discrete == "NONE":
+                    fps = (
+                        1.0 / elapsed
+                        if elapsed > 0 else 0
+                    )
 
-                    candidate = "NONE"
+                    previous_time = time.perf_counter()
 
-                    if neutral_since is None:
-                        neutral_since = now
+                    mode = (
+                        "ACTIVE"
+                        if control_enabled
+                        else "PAUSED"
+                    )
 
-                    if (
-                        now - neutral_since
-                        >= NEUTRAL_REARM_TIME
-                    ):
+                    draw_dashboard(
+                        frame,
+                        actual_volume,
+                        muted,
+                        fps,
+                        gesture,
+                        mode,
+                        progress,
+                        message
+                    )
+
+                    # Show video
+                    cv2.imshow(
+                        "Gesture Studio - Premium Edition",
+                        frame
+                    )
+
+                    # ---------------- KEYBOARD ----------------
+
+                    key = cv2.waitKey(1) & 0xFF
+
+                    if key == ord("q"):
+                        break
+
+                    elif key == ord("c"):
+
+                        control_enabled = True
+                        was_volume_gesture = False
+
+                        candidate = "NONE"
                         gesture_armed = True
+                        neutral_since = None
 
-                else:
+                        message = "Control enabled"
 
-                    neutral_since = None
+                    elif key == ord("p"):
 
-                    if discrete != candidate:
+                        control_enabled = False
+                        was_volume_gesture = False
 
-                        candidate = discrete
-                        candidate_since = now
-
-                    held = now - candidate_since
-
-                    if gesture_armed:
-                        progress = min(
-                            held / GESTURE_HOLD_TIME,
-                            1.0
-                        )
-
-                    if (
-                        gesture_armed
-                        and held >= GESTURE_HOLD_TIME
-                        and now - last_action_time
-                        >= GESTURE_COOLDOWN
-                    ):
-
-                        if discrete == "MUTE":
-
-                            current_mute = audio.GetMute()
-
-                            audio.SetMute(
-                                0 if current_mute else 1,
-                                None
-                            )
-
-                            message = (
-                                "Unmuted"
-                                if current_mute
-                                else "Muted"
-                            )
-
-                        elif discrete == "PLAY_PAUSE":
-
-                            toggle_media_play_pause()
-
-                            message = (
-                                "Play/Pause command sent"
-                            )
-
-                        last_action_time = now
+                        candidate = "NONE"
                         gesture_armed = False
-                        progress = 1.0
+                        neutral_since = None
 
-                # ---------------- STATUS ----------------
-
-                actual_volume = (
-                    audio.GetMasterVolumeLevelScalar()
-                    * 100
-                )
-
-                muted = bool(audio.GetMute())
-
-                elapsed = (
-                    time.perf_counter() - previous_time
-                )
-
-                fps = (
-                    1.0 / elapsed
-                    if elapsed > 0 else 0
-                )
-
-                previous_time = time.perf_counter()
-
-                mode = (
-                    "ACTIVE"
-                    if control_enabled
-                    else "PAUSED"
-                )
-
-                draw_dashboard(
-                    frame,
-                    actual_volume,
-                    muted,
-                    fps,
-                    gesture,
-                    mode,
-                    progress,
-                    message
-                )
-
-                # Show video
-                cv2.imshow(
-                    "Gesture Studio - Premium Edition",
-                    frame
-                )
-
-                # ---------------- KEYBOARD ----------------
-
-                key = cv2.waitKey(1) & 0xFF
-
-                if key == ord("q"):
-                    break
-
-                elif key == ord("c"):
-
-                    control_enabled = True
-                    was_volume_gesture = False
-
-                    candidate = "NONE"
-                    gesture_armed = True
-                    neutral_since = None
-
-                    message = "Control enabled"
-
-                elif key == ord("p"):
-
-                    control_enabled = False
-                    was_volume_gesture = False
-
-                    candidate = "NONE"
-                    gesture_armed = False
-                    neutral_since = None
-
-                    message = "Control paused"
+                        message = "Control paused"
+            finally:
+                cap.release()
+                cv2.destroyAllWindows()
 
     finally:
 

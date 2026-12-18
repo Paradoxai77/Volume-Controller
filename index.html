@@ -375,6 +375,10 @@
           <span>Hand Detection:</span>
           <span id="hand-status" style="color: #ffd246;">Searching...</span>
         </div>
+        <div class="info-row">
+          <span>Windows Audio:</span>
+          <span id="bridge-status" style="color: #b9a692;">Checking...</span>
+        </div>
 
         <div style="font-size: 0.72rem; color: #b9a692; margin-top: 6px;">Fingers Extended:</div>
         <div class="chips-row">
@@ -386,7 +390,7 @@
       </div>
 
       <div class="btn-group">
-        <button class="btn btn-primary" id="synth-sound-btn">🔊 Click to Start Audio Feedback</button>
+        <button class="btn btn-primary" id="synth-sound-btn">🔊 Play Test Tone (Optional)</button>
         <button class="btn btn-secondary" id="toggle-audio-btn">Mute / Unmute (M)</button>
         <button class="btn btn-secondary" id="toggle-control-btn">Pause / Resume Gestures (P/C)</button>
       </div>
@@ -415,7 +419,7 @@
       </div>
       <div class="guide-card">
         <h3>Windows Desktop App (OpenCV)</h3>
-        <p>To run the standalone desktop version without browser, turn off Smart App Control in Windows Security and run <code>python main.py</code>.</p>
+        <p>To run the standalone desktop version without a browser, run <code>python main.py</code> locally on Windows.</p>
       </div>
     </div>
   </div>
@@ -431,6 +435,7 @@
     const gestureText = document.getElementById('gesture-text');
     const gapText = document.getElementById('gap-text');
     const handStatus = document.getElementById('hand-status');
+    const bridgeStatus = document.getElementById('bridge-status');
     const fpsCounter = document.getElementById('fps-counter');
     const modeBadge = document.getElementById('mode-badge');
     const actionMessage = document.getElementById('action-message');
@@ -461,9 +466,19 @@
     // Windows Laptop Audio Bridge Connection
     let bridgeConnected = false;
     let lastBridgeUpdate = 0;
-    const bridgeUrl = (window.location.origin.includes('127.0.0.1') || window.location.origin.includes('localhost')) 
-      ? '' 
+    const bridgeUrl = (window.location.origin.includes('127.0.0.1') || window.location.origin.includes('localhost'))
+      ? ''
       : 'http://127.0.0.1:5005';
+
+    function updateModeUI() {
+      if (controlEnabled) {
+        modeBadge.textContent = bridgeConnected ? "MODE: ACTIVE (WINDOWS)" : "MODE: ACTIVE";
+        modeBadge.style.color = "#bbe045";
+      } else {
+        modeBadge.textContent = "MODE: PAUSED";
+        modeBadge.style.color = "#ff9637";
+      }
+    }
 
     async function checkBridge() {
       try {
@@ -472,19 +487,28 @@
           const data = await res.json();
           if (!bridgeConnected) {
             bridgeConnected = true;
-            modeBadge.textContent = "LAPTOP AUDIO: CONNECTED 🟢";
-            modeBadge.style.color = "#bbe045";
-            actionMessage.textContent = `Connected to Windows: ${data.device || 'Master Volume'}`;
+            bridgeStatus.textContent = data.device ? "Connected ✓" : "Connected ✓";
+            bridgeStatus.style.color = "#bbe045";
+            updateModeUI();
+            actionMessage.textContent = `Connected: ${data.device || 'Windows Audio'}`;
             if (data.volume !== undefined) {
               setVolume(data.volume, false);
+            }
+            if (data.muted !== undefined && data.muted !== isMuted) {
+              isMuted = Boolean(data.muted);
+              if (isMuted) {
+                volumeText.textContent = "MUTED";
+                volumeFill.style.width = "0%";
+              }
             }
           }
         }
       } catch (e) {
-        if (bridgeConnected) {
+        if (bridgeConnected || bridgeStatus.textContent === "Checking...") {
           bridgeConnected = false;
-          modeBadge.textContent = "MODE: ACTIVE (Browser Only)";
-          modeBadge.style.color = "#ffd246";
+          bridgeStatus.textContent = "Browser Only";
+          bridgeStatus.style.color = "#b9a692";
+          updateModeUI();
         }
       }
     }
@@ -501,8 +525,8 @@
       if (audioCtx) {
         if (audioCtx.state === 'suspended') {
           audioCtx.resume();
-          synthSoundBtn.textContent = "🔊 Audio Active (Playing)";
-          actionMessage.textContent = "Audio Playing";
+          synthSoundBtn.textContent = "🔇 Stop Test Tone";
+          actionMessage.textContent = "Test Tone Playing";
         }
         return;
       }
@@ -510,7 +534,7 @@
         const AudioContext = window.AudioContext || window.webkitAudioContext;
         audioCtx = new AudioContext();
         masterGain = audioCtx.createGain();
-        masterGain.gain.setValueAtTime((currentVolume / 100) * 0.15, audioCtx.currentTime);
+        masterGain.gain.setValueAtTime(isMuted ? 0 : (currentVolume / 100) * 0.15, audioCtx.currentTime);
 
         osc1 = audioCtx.createOscillator();
         osc2 = audioCtx.createOscillator();
@@ -525,8 +549,8 @@
 
         osc1.start();
         osc2.start();
-        synthSoundBtn.textContent = "🔊 Audio Active (Playing)";
-        actionMessage.textContent = "Audio Playing";
+        synthSoundBtn.textContent = "🔇 Stop Test Tone";
+        actionMessage.textContent = "Test Tone Playing";
       } catch (e) {
         console.warn("Audio init error", e);
       }
@@ -560,78 +584,70 @@
         }
         actionMessage.textContent = "Audio Muted";
       } else {
-        setVolume(currentVolume);
+        setVolume(currentVolume, false);
         actionMessage.textContent = "Audio Unmuted";
       }
       if (bridgeConnected) {
-        fetch(`${bridgeUrl}/api/mute`).catch(() => {});
+        fetch(`${bridgeUrl}/api/mute?state=${isMuted ? 1 : 0}`).catch(() => {});
       }
     }
 
     function togglePlayPause() {
       if (bridgeConnected) {
         fetch(`${bridgeUrl}/api/playpause`).catch(() => {});
+        actionMessage.textContent = "Play/Pause sent to Windows";
       }
       if (!audioCtx) {
-        initAudio();
+        if (!bridgeConnected) {
+          actionMessage.textContent = "Play/Pause Triggered";
+        }
         return;
       }
       if (audioCtx.state === 'suspended') {
         audioCtx.resume();
-        synthSoundBtn.textContent = "🔊 Audio Active (Playing)";
-        actionMessage.textContent = "Audio Resumed";
+        synthSoundBtn.textContent = "🔇 Stop Test Tone";
+        actionMessage.textContent = "Test Tone Resumed";
       } else if (audioCtx.state === 'running') {
         audioCtx.suspend();
-        synthSoundBtn.textContent = "🔇 Audio Paused (Click to Play)";
-        actionMessage.textContent = "Audio Paused";
-      }
-    }
-        return;
-      }
-      if (audioCtx.state === 'suspended') {
-        audioCtx.resume();
-        synthSoundBtn.textContent = "🔊 Audio Active (Playing)";
-        actionMessage.textContent = "Audio Resumed";
-      } else if (audioCtx.state === 'running') {
-        audioCtx.suspend();
-        synthSoundBtn.textContent = "🔇 Audio Paused (Click to Play)";
-        actionMessage.textContent = "Audio Paused";
+        synthSoundBtn.textContent = "🔊 Play Test Tone (Optional)";
+        actionMessage.textContent = "Test Tone Paused";
       }
     }
 
     synthSoundBtn.addEventListener('click', () => {
-      initAudio();
-      if (audioCtx && audioCtx.state === 'suspended') {
+      if (!audioCtx) {
+        initAudio();
+      } else if (audioCtx.state === 'suspended') {
         audioCtx.resume();
-        synthSoundBtn.textContent = "🔊 Audio Active (Playing)";
+        synthSoundBtn.textContent = "🔇 Stop Test Tone";
+        actionMessage.textContent = "Test Tone Playing";
+      } else {
+        audioCtx.suspend();
+        synthSoundBtn.textContent = "🔊 Play Test Tone (Optional)";
+        actionMessage.textContent = "Test Tone Stopped";
       }
     });
 
     toggleAudioBtn.addEventListener('click', () => {
-      initAudio();
       toggleMute();
     });
 
     toggleControlBtn.addEventListener('click', () => {
       controlEnabled = !controlEnabled;
-      modeBadge.textContent = controlEnabled ? "MODE: ACTIVE" : "MODE: PAUSED";
-      modeBadge.style.color = controlEnabled ? "#bbe045" : "#ff9637";
+      updateModeUI();
       actionMessage.textContent = controlEnabled ? "Gestures Active" : "Gestures Paused";
     });
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'c' || e.key === 'C') {
         controlEnabled = true;
-        modeBadge.textContent = "MODE: ACTIVE";
-        modeBadge.style.color = "#bbe045";
+        updateModeUI();
         actionMessage.textContent = "Gestures Active";
       } else if (e.key === 'p' || e.key === 'P') {
         controlEnabled = false;
-        modeBadge.textContent = "MODE: PAUSED";
-        modeBadge.style.color = "#ff9637";
+        updateModeUI();
         actionMessage.textContent = "Gestures Paused";
       } else if (e.key === 'm' || e.key === 'M') {
-        initAudio();
         toggleMute();
       }
     });
@@ -768,10 +784,8 @@
 
           if (gestureArmed && held >= GESTURE_HOLD_TIME && (now - lastActionTime) / 1000 >= GESTURE_COOLDOWN) {
             if (candidate === "MUTE") {
-              initAudio();
               toggleMute();
             } else if (candidate === "PLAY_PAUSE") {
-              initAudio();
               togglePlayPause();
             }
             lastActionTime = now;
@@ -812,7 +826,7 @@
 
     hands.setOptions({
       maxNumHands: 1,
-      modelComplexity: 0,
+      modelComplexity: 1,
       minDetectionConfidence: 0.4,
       minTrackingConfidence: 0.4
     });
@@ -838,10 +852,6 @@
       console.error("Camera access error:", err);
       actionMessage.textContent = "Camera access denied. Please allow camera permissions.";
     });
-
-    document.body.addEventListener('click', () => {
-      initAudio();
-    }, { once: true });
   </script>
 </body>
 </html>
