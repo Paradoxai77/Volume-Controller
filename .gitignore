@@ -24,3 +24,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Local self-signed TLS certs for LAN HTTPS bridge
+.bridge_certs/
+*.pem

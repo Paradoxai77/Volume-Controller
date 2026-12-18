@@ -185,6 +185,12 @@
       background: linear-gradient(90deg, #bbe045, #46d2ff);
       transition: width 0.08s ease-out;
     }
+    .volume-slider {
+      width: 100%;
+      margin-top: 10px;
+      accent-color: #bbe045;
+      cursor: pointer;
+    }
     .confirmation-box {
       margin-top: 10px;
       text-align: left;
@@ -349,6 +355,7 @@
         <div class="meter-bar-container">
           <div class="meter-bar-fill" id="volume-fill"></div>
         </div>
+        <input type="range" class="volume-slider" id="volume-slider" min="0" max="100" value="50" aria-label="Volume slider">
         
         <div class="confirmation-box">
           <div class="confirmation-label">
@@ -430,6 +437,7 @@
     const canvasCtx = canvasElement.getContext('2d');
     const volumeText = document.getElementById('volume-text');
     const volumeFill = document.getElementById('volume-fill');
+    const volumeSlider = document.getElementById('volume-slider');
     const confirmFill = document.getElementById('confirm-fill');
     const confirmPercent = document.getElementById('confirm-percent');
     const gestureText = document.getElementById('gesture-text');
@@ -464,12 +472,16 @@
     const GESTURE_HOLD_TIME = 0.8;
     const GESTURE_COOLDOWN = 1.0;
 
-    // Windows Laptop Audio Bridge Connection
+    // Windows Laptop Audio Bridge Connection (works on localhost, 127.0.0.1, or LAN IP)
     let bridgeConnected = false;
     let lastBridgeUpdate = 0;
-    const bridgeUrl = (window.location.origin.includes('127.0.0.1') || window.location.origin.includes('localhost'))
-      ? ''
-      : 'http://127.0.0.1:5005';
+    const isBridgeOrigin = (
+      window.location.port === '5005' ||
+      window.location.port === '5443' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname === 'localhost'
+    );
+    const bridgeUrl = isBridgeOrigin ? '' : 'http://127.0.0.1:5005';
 
     function updateModeUI() {
       if (controlEnabled) {
@@ -493,6 +505,7 @@
             updateModeUI();
             actionMessage.textContent = `Connected: ${data.device || 'Windows Audio'}`;
             if (data.volume !== undefined) {
+              smoothVolume = data.volume;
               setVolume(data.volume, false);
             }
             if (data.muted !== undefined && data.muted !== isMuted) {
@@ -559,6 +572,9 @@
 
     function setVolume(vol, sendToBridge = true) {
       currentVolume = Math.max(0, Math.min(100, vol));
+      if (volumeSlider) {
+        volumeSlider.value = Math.round(currentVolume);
+      }
       if (!isMuted) {
         volumeText.textContent = `${Math.round(currentVolume)}%`;
         volumeFill.style.width = `${currentVolume}%`;
@@ -574,6 +590,16 @@
         }
       }
     }
+
+    volumeSlider.addEventListener('input', (e) => {
+      const val = Number(e.target.value);
+      isMuted = false;
+      smoothVolume = val;
+      setVolume(val, true);
+      if (bridgeConnected) {
+        fetch(`${bridgeUrl}/api/mute?state=0`).catch(() => {});
+      }
+    });
 
     function toggleMute() {
       isMuted = !isMuted;
@@ -657,16 +683,23 @@
       return Math.hypot(p1.x - p2.x, p1.y - p2.y);
     }
 
-    // High-reliability gesture recognition
+    // High-reliability gesture recognition (separates tight pinch from closed fist)
     function analyzeHand(landmarks) {
       const wrist = landmarks[0];
 
-      // Finger tips: 4 (thumb), 8 (index), 12 (middle), 16 (ring), 20 (pinky)
-      // Finger PIPs (middle joints): 2 (thumb), 6 (index), 10 (middle), 14 (ring), 18 (pinky)
-      const indexExt = ptDist(wrist, landmarks[8]) > ptDist(wrist, landmarks[6]) * 1.15;
-      const midExt = ptDist(wrist, landmarks[12]) > ptDist(wrist, landmarks[10]) * 1.15;
-      const ringExt = ptDist(wrist, landmarks[16]) > ptDist(wrist, landmarks[14]) * 1.15;
-      const pinkyExt = ptDist(wrist, landmarks[20]) > ptDist(wrist, landmarks[18]) * 1.15;
+      const indexExt = ptDist(wrist, landmarks[8]) > ptDist(wrist, landmarks[6]) * 1.08;
+      const midExt = ptDist(wrist, landmarks[12]) > ptDist(wrist, landmarks[10]) * 1.12;
+      const ringExt = ptDist(wrist, landmarks[16]) > ptDist(wrist, landmarks[14]) * 1.12;
+      const pinkyExt = ptDist(wrist, landmarks[20]) > ptDist(wrist, landmarks[18]) * 1.12;
+
+      // Closed fist requires index tip tucked near palm/knuckle so tight pinches stay in VOLUME mode
+      const indexFist = (
+        ptDist(wrist, landmarks[8]) < ptDist(wrist, landmarks[6]) * 0.95 &&
+        ptDist(wrist, landmarks[8]) < ptDist(wrist, landmarks[5]) * 1.15
+      );
+      const midFold = ptDist(wrist, landmarks[12]) <= ptDist(wrist, landmarks[10]) * 1.05;
+      const ringFold = ptDist(wrist, landmarks[16]) <= ptDist(wrist, landmarks[14]) * 1.05;
+      const pinkyFold = ptDist(wrist, landmarks[20]) <= ptDist(wrist, landmarks[18]) * 1.05;
 
       // Update HUD chips
       chipIndex.className = 'finger-chip' + (indexExt ? ' active' : '');
@@ -684,12 +717,12 @@
         return "PLAY_PAUSE";
       }
 
-      // 2. CLOSED FIST (Mute): All 4 fingers folded
-      if (!indexExt && !midExt && !ringExt && !pinkyExt) {
+      // 2. CLOSED FIST (Mute): All 4 fingers tightly curled into palm
+      if (indexFist && midFold && ringFold && pinkyFold) {
         return "MUTE";
       }
 
-      // 3. VOLUME CONTROL: Any other position with thumb and index active
+      // 3. VOLUME CONTROL: Pinch / spread thumb and index smoothly across 0% - 100%
       return "VOLUME";
     }
 
@@ -728,11 +761,15 @@
           drawLandmarks(canvasCtx, landmarks, { color: '#bbe045', lineWidth: 2, radius: 4 });
         }
 
+        const wrist = landmarks[0];
+        const middleMcp = landmarks[9];
         const thumb = landmarks[4];
         const index = landmarks[8];
         const dx = (thumb.x - index.x) * cw;
         const dy = (thumb.y - index.y) * ch;
         const dist = Math.hypot(dx, dy);
+        const palmSize = Math.hypot((wrist.x - middleMcp.x) * cw, (wrist.y - middleMcp.y) * ch);
+        const pinchRatio = dist / Math.max(palmSize, 20);
         gapText.textContent = `${Math.round(dist)} px`;
 
         // Draw line between thumb and index with glowing end points
@@ -755,11 +792,11 @@
 
         // ---------------- VOLUME CONTROL ----------------
         if (controlEnabled && detectedGesture === "VOLUME") {
-          // Linear mapping: pinch min ~ 25px -> 0%, max ~ 180px -> 100%
-          const minGap = 25;
-          const maxGap = 180;
-          const target = Math.max(0, Math.min(100, ((dist - minGap) / (maxGap - minGap)) * 100));
-          smoothVolume = 0.75 * smoothVolume + 0.25 * target;
+          // Scale pinch relative to palm size so 0% and 100% work at any camera distance
+          const minRatio = 0.25;
+          const maxRatio = 1.15;
+          const target = Math.max(0, Math.min(100, ((pinchRatio - minRatio) / (maxRatio - minRatio)) * 100));
+          smoothVolume = 0.72 * smoothVolume + 0.28 * target;
           setVolume(smoothVolume);
           actionMessage.textContent = `Volume: ${Math.round(smoothVolume)}%`;
         }
@@ -956,15 +993,22 @@
 
     document.addEventListener('visibilitychange', syncTrackingLoop);
 
+    let httpsSwitchUrl = null;
+
     async function startCamera() {
       stopCamera();
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        const msg = window.location.protocol === "file:"
-          ? "Webcam blocked on file:// — run python bridge.py and open http://127.0.0.1:5005/index.html"
-          : "Webcam requires HTTPS or http://localhost / http://127.0.0.1";
-        actionMessage.textContent = msg;
-        handStatus.textContent = "Insecure Origin";
+        if (window.location.protocol === "http:" && window.location.hostname !== "127.0.0.1" && window.location.hostname !== "localhost") {
+          httpsSwitchUrl = `https://${window.location.hostname}:5443${window.location.pathname}`;
+          actionMessage.textContent = `Use ${httpsSwitchUrl} for camera (slider above still works)`;
+          retryCameraBtn.textContent = "🔒 Switch to HTTPS (:5443) for Camera";
+        } else if (window.location.protocol === "file:") {
+          actionMessage.textContent = "Webcam blocked on file:// — open http://127.0.0.1:5005/index.html";
+        } else {
+          actionMessage.textContent = "Webcam requires HTTPS or http://localhost / http://127.0.0.1";
+        }
+        handStatus.textContent = "Needs HTTPS for Cam";
         handStatus.style.color = "#ff6b6b";
         return;
       }
@@ -1000,6 +1044,10 @@
     }
 
     retryCameraBtn.addEventListener('click', () => {
+      if (httpsSwitchUrl) {
+        window.location.href = httpsSwitchUrl;
+        return;
+      }
       startCamera();
     });
 
