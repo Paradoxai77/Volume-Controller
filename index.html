@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AI Hand Gesture Volume Controller | Live Demo</title>
   <!-- MediaPipe dependencies -->
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
   <style>
@@ -391,6 +390,7 @@
 
       <div class="btn-group">
         <button class="btn btn-primary" id="synth-sound-btn">🔊 Play Test Tone (Optional)</button>
+        <button class="btn btn-secondary" id="retry-camera-btn">📷 Restart / Allow Camera</button>
         <button class="btn btn-secondary" id="toggle-audio-btn">Mute / Unmute (M)</button>
         <button class="btn btn-secondary" id="toggle-control-btn">Pause / Resume Gestures (P/C)</button>
       </div>
@@ -442,6 +442,7 @@
     const toggleAudioBtn = document.getElementById('toggle-audio-btn');
     const toggleControlBtn = document.getElementById('toggle-control-btn');
     const synthSoundBtn = document.getElementById('synth-sound-btn');
+    const retryCameraBtn = document.getElementById('retry-camera-btn');
 
     const chipIndex = document.getElementById('chip-index');
     const chipMiddle = document.getElementById('chip-middle');
@@ -833,25 +834,104 @@
 
     hands.onResults(onResults);
 
-    // Initialize Webcam
-    const camera = new Camera(videoElement, {
-      onFrame: async () => {
+    // Initialize Webcam with automatic constraint fallbacks and clear error diagnostics
+    let activeStream = null;
+    let frameLoopId = null;
+    let lastVideoTime = -1;
+    let processingFrame = false;
+
+    function stopCamera() {
+      if (frameLoopId !== null) {
+        cancelAnimationFrame(frameLoopId);
+        frameLoopId = null;
+      }
+      if (activeStream) {
+        activeStream.getTracks().forEach((track) => track.stop());
+        activeStream = null;
+      }
+      videoElement.srcObject = null;
+    }
+
+    async function requestWebcamStream() {
+      const constraintsList = [
+        { video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" }, audio: false },
+        { video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+        { video: true, audio: false }
+      ];
+      let lastError = null;
+      for (const constraints of constraintsList) {
         try {
-          if (videoElement.readyState >= 2) {
-            await hands.send({ image: videoElement });
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          lastError = err;
+          if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError" || err.name === "NotReadableError") {
+            throw err;
           }
+        }
+      }
+      throw lastError;
+    }
+
+    async function processFrameLoop() {
+      if (!activeStream) return;
+      if (!processingFrame && videoElement.readyState >= 2 && !videoElement.paused && videoElement.currentTime !== lastVideoTime) {
+        lastVideoTime = videoElement.currentTime;
+        processingFrame = true;
+        try {
+          await hands.send({ image: videoElement });
         } catch (err) {
           console.warn("Hands send error:", err);
+        } finally {
+          processingFrame = false;
         }
-      },
-      width: 640,
-      height: 480
+      }
+      frameLoopId = requestAnimationFrame(processFrameLoop);
+    }
+
+    async function startCamera() {
+      stopCamera();
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const msg = window.location.protocol === "file:"
+          ? "Webcam blocked on file:// — run python bridge.py and open http://127.0.0.1:5005/index.html"
+          : "Webcam requires HTTPS or http://localhost / http://127.0.0.1";
+        actionMessage.textContent = msg;
+        handStatus.textContent = "Insecure Origin";
+        handStatus.style.color = "#ff6b6b";
+        return;
+      }
+
+      actionMessage.textContent = "Requesting camera access...";
+      try {
+        activeStream = await requestWebcamStream();
+        videoElement.srcObject = activeStream;
+        await videoElement.play();
+        actionMessage.textContent = "Hold hand in camera view";
+        frameLoopId = requestAnimationFrame(processFrameLoop);
+      } catch (err) {
+        console.error("Camera access error:", err.name, err.message);
+        if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+          actionMessage.textContent = "Camera blocked in browser: click the camera/lock icon in address bar -> Allow -> Retry";
+          handStatus.textContent = "Permission Blocked";
+        } else if (err.name === "NotReadableError" || err.name === "TrackStartError") {
+          actionMessage.textContent = "Camera in use by another app or tab — close it and click Restart Camera";
+          handStatus.textContent = "Camera Busy";
+        } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+          actionMessage.textContent = "No camera found — check Windows Privacy -> Camera permissions";
+          handStatus.textContent = "No Camera";
+        } else {
+          actionMessage.textContent = `Camera error (${err.name || "Unknown"}): ${err.message || "Check permissions"}`;
+          handStatus.textContent = "Camera Error";
+        }
+        handStatus.style.color = "#ff6b6b";
+      }
+    }
+
+    retryCameraBtn.addEventListener('click', () => {
+      startCamera();
     });
 
-    camera.start().catch((err) => {
-      console.error("Camera access error:", err);
-      actionMessage.textContent = "Camera access denied. Please allow camera permissions.";
-    });
+    startCamera();
   </script>
 </body>
 </html>
