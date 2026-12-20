@@ -474,6 +474,7 @@
 
     // Windows Laptop Audio Bridge Connection (works on localhost, 127.0.0.1, or LAN IP)
     let bridgeConnected = false;
+    let bridgePolling = null;
     let lastBridgeUpdate = 0;
     const isBridgeOrigin = (
       window.location.port === '5005' ||
@@ -516,6 +517,9 @@
               }
             }
           }
+          if (!bridgePolling) {
+            bridgePolling = setInterval(checkBridge, 2000);
+          }
         }
       } catch (e) {
         if (bridgeConnected || bridgeStatus.textContent === "Checking...") {
@@ -524,9 +528,15 @@
           bridgeStatus.style.color = "#b9a692";
           updateModeUI();
         }
+        if (!isBridgeOrigin && bridgePolling) {
+          clearInterval(bridgePolling);
+          bridgePolling = null;
+        }
       }
     }
-    setInterval(checkBridge, 2000);
+    if (isBridgeOrigin) {
+      bridgePolling = setInterval(checkBridge, 2000);
+    }
     checkBridge();
 
     // Web Audio Synthesizer

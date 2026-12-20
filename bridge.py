@@ -164,12 +164,22 @@ class ReuseThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def handle_error(self, request, client_address):
+        _, exc, _ = sys.exc_info()
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
 
 class VolumeBridgeHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(BASE_DIR), **kwargs)
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(5.0)
 
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -255,11 +265,14 @@ class VolumeBridgeHandler(SimpleHTTPRequestHandler):
 
     def _send_json(self, data, code=200):
         payload = json.dumps(data).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
     def log_message(self, format, *args):
         pass
